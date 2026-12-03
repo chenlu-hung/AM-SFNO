@@ -1,0 +1,107 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -q ruff && ruff check src tests
+
+  serial:
+    name: Makani ${{ matrix.makani }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        makani: ["0.2.1", "0.3.0", "main"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/makani
+        with:
+          version: ${{ matrix.makani }}
+      - name: This package's tests
+        env:
+          # the shipped configs at full size, on the versions that can build them from the yaml alone
+          MAKANI_ROOT: ${{ matrix.makani != '0.2.1' && format('{0}/makani-src', github.workspace) || '' }}
+        run: python -m pytest -v -rP tests
+      - name: Makani's own tests with the HD networks swapped in
+        if: ${{ !cancelled() && matrix.makani != '0.2.1' }}
+        working-directory: makani-src
+        env:
+          PYTHONPATH: ${{ github.workspace }}/tests
+        # Left out: the non-linear filter and the operator types (TestModelOptions). HD rejects the
+        # filter and "diagonal" on purpose, and the test reads conv.weight.grad, which a generated
+        # weight does not have. tests/test_networks.py covers the degree operators and gradients.
+        run: >
+          python -m pytest -p makani_swap -ra -v -o faulthandler_timeout=240
+          -k "not test_sfno_spectral_attention and not test_spherical_operator_type"
+          tests/test_trainers.py tests/test_models.py tests/test_model_package.py tests/test_benchmark.py
+
+  # Makani's unmodified comparison of a distributed model with the same model built serially:
+  # outputs, gradients, checkpoints and optimizer steps, with gloo on the CPU
+  distributed:
+    name: Makani ${{ matrix.makani }}, h=${{ matrix.h }} w=${{ matrix.w }} matmul=${{ matrix.m }} ensemble=${{ matrix.e }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {makani: "0.3.0", h: 2, w: 1, m: 1, e: 1}
+          - {makani: "0.3.0", h: 1, w: 2, m: 1, e: 1}
+          - {makani: "0.3.0", h: 2, w: 2, m: 1, e: 1}
+          - {makani: "0.3.0", h: 4, w: 1, m: 1, e: 1}
+          - {makani: "0.3.0", h: 2, w: 1, m: 1, e: 2}
+          - {makani: "main", h: 2, w: 2, m: 1, e: 1}
+          - {makani: "main", h: 4, w: 1, m: 1, e: 1}
+          - {makani: "main", h: 2, w: 1, m: 2, e: 1}
+          - {makani: "main", h: 2, w: 1, m: 1, e: 2}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/makani
+        with:
+          version: ${{ matrix.makani }}
+      - name: Makani's distributed tests with the HD networks swapped in
+        working-directory: makani-src
+        env:
+          GRID_H: ${{ matrix.h }}
+          GRID_W: ${{ matrix.w }}
+          GRID_M: ${{ matrix.m }}
+          GRID_E: ${{ matrix.e }}
+          PYTHONPATH: ${{ github.workspace }}/tests
+          MASTER_ADDR: localhost
+          MASTER_PORT: "29501"
+          OMP_NUM_THREADS: "1"
+        run: |
+          # one process per rank and file, as Makani's own workflow launches them
+          ranks=$((GRID_H * GRID_W * GRID_M * GRID_E)) status=0
+          for name in test_distributed_model test_distributed_training_step test_distributed_trainer_checkpoints; do
+            [ -f "tests/distributed/$name.py" ] || continue  # the last one came after 0.3.0
+            pids=()
+            for r in $(seq 0 $((ranks - 1))); do
+              RANK=$r WORLD_RANK=$r LOCAL_RANK=$r WORLD_SIZE=$ranks timeout 900 \
+                python -m pytest -p makani_swap -ra -v tests/distributed/$name.py > "rank$r.log" 2>&1 &
+              pids+=($!)
+            done
+            for r in "${!pids[@]}"; do
+              wait "${pids[$r]}" || { status=1; echo "::error::rank $r failed on $name"; tail -n 80 "rank$r.log"; }
+            done
+            cat rank0.log
+          done
+          exit $status

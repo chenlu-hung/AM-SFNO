@@ -1,0 +1,46 @@
+name: Install Makani and this package
+description: >
+  Installs a pinned Makani from source, with the CPU builds its own CI uses, and this package on
+  top. The Makani checkout is left in ./makani-src for its configs and tests.
+inputs:
+  version:
+    description: "0.2.1, 0.3.0 or main"
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v6
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: |
+        # every dependency is pinned to a commit: an upstream change must not change what runs here
+        case "${{ inputs.version }}" in
+          0.2.1) MAKANI=17a1e704ddb3cd4d8fb6644d901268b5ea89cfc5
+                 TORCH=2.7.1 TH=c7afb5461e6c4c9298ce5afd3ada1f8436cdc15d  # v0.8.0
+                 PHYSICSNEMO=ccb2b8941ef28e61ed22779f10858f927c94b1b1 ;;  # v1.1.1
+          0.3.0) MAKANI=1eb739f8963426e16df10698dbb3775a000bc601
+                 TORCH=2.12.1 TH=6b8f3aec75e0abf2c98588dc37ecd91512b9c099  # v0.9.4
+                 PHYSICSNEMO=14e0874847ffb56b35abf7708a1665e71605999c ;;  # v1.3.0
+          main)  MAKANI=b02526618c05638edc6dc7cc6d03c84670527909  # 2026-12-02
+                 TORCH=2.12.1 TH=0842703acbc1dcad00e269968a3a077f1c2c1e96
+                 PHYSICSNEMO=14e0874847ffb56b35abf7708a1665e71605999c ;;
+        esac
+        python -m pip install -q --upgrade pip setuptools wheel setuptools_scm
+        python -m pip install -q "torch==$TORCH" --extra-index-url https://download.pytorch.org/whl/cpu
+        # torch-harmonics compiles against this torch, so nothing later may replace it
+        echo "torch==$TORCH" > constraints.txt
+        export PIP_CONSTRAINT=$PWD/constraints.txt
+        python -m pip install -q --no-build-isolation "git+https://github.com/NVIDIA/torch-harmonics.git@$TH"
+        python -m pip install -q "git+https://github.com/NVIDIA/physicsnemo.git@$PHYSICSNEMO"
+        # not ./makani: run from here, Python would take that directory for the package
+        git init -q makani-src
+        git -C makani-src fetch -q --depth 1 https://github.com/NVIDIA/makani.git "$MAKANI"
+        git -C makani-src checkout -q FETCH_HEAD
+        if [ "${{ inputs.version }}" = 0.2.1 ]; then
+          python -m pip install -q -e ./makani-src tensorly tensorly-torch moviepy xarray xskillscore ruamel.yaml
+        else
+          python -m pip install -q -e "./makani-src[test]"
+        fi
+        python -m pip install -q parameterized -e ".[dev]"
+        python -m pip list | grep -iE "^(torch|makani|nvidia-physicsnemo|am-sfno)"

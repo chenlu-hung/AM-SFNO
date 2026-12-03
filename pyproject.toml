@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "am-sfno"
+version = "0.1.0"
+description = "Amortized spherical Fourier neural operators (HD-SFNO) for NVIDIA Makani"
+readme = "README.md"
+requires-python = ">=3.10"
+# Makani, torch and torch-harmonics are required but deliberately not listed: Makani is installed
+# from source, and installing this package must not change a working Makani environment.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.6"]
+
+# Makani looks up `nettype` in this group
+[project.entry-points."makani.models"]
+"HD-SFNO" = "amsfno.networks.sfno:HDSphericalFourierNeuralOperatorNet"
+"HD-FCN3" = "amsfno.networks.fcn3:HDAtmoSphericNeuralOperatorNet"
+"HD-FCN3.1" = "amsfno.networks.fcn3_1:HDAtmoSphericNeuralOperatorNet31"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 110
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
