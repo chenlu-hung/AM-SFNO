@@ -15,7 +15,7 @@ built = Counter()
 def _builder(name, network):
     def build(*args, **kwargs):
         built[name] += 1
-        return network(*args, **{"hd_basis": 3, **kwargs})
+        return network(*args, **kwargs)
     return build
 
 

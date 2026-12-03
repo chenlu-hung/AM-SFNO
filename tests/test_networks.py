@@ -70,10 +70,13 @@ def test_initialisation(name):
 
 @pytest.mark.parametrize("name", NETWORKS)
 def test_parameter_count(name):
-    net, dense = build("HD-" + name, hd_basis=BASIS), build(name)
+    net, dense = build("HD-" + name), build(name)
     _, conv = spherical_convs(dense)[0]
-    network = (17 * 64 + 64) + (64 * 64 + 64) + (64 * BASIS + BASIS)
-    saved = 2 * conv.weight[..., 0].numel() * (conv.weight.shape[-1] - BASIS) - network
+    channels, degrees = conv.weight[..., 0].numel(), conv.weight.shape[-1]
+    basis = round(degrees / 3)
+    features = 1 + 2 * round(degrees / 3.75)
+    network = (features * 256 + 256) + (256 * 256 + 256) + (256 * basis + basis)
+    saved = 2 * channels * (degrees - basis) - network
     assert real_parameters(dense) - real_parameters(net) == SPECTRAL_LAYERS[name] * saved
 
 
@@ -150,23 +153,14 @@ def test_model_parallel_annotations(name):
             assert parameter.sharded_dims_mp == [None] * parameter.dim()
 
 
-def test_options_reach_the_network():
-    net = build("HD-SFNO", hd_basis=2, hd_degree_scale=30, hd_frequencies=4, hd_width=16, hd_depth=1)
-    for _, conv in spherical_convs(net):
-        network = conv.parametrizations.weight[0].network
-        assert stored(conv).shape[-1] == 2 and network.degree_scale == 30
-        assert [m.weight.shape for m in network.hidden if hasattr(m, "weight")] == [(16, 9)]
-
-
 def test_frozen_processor_stays_frozen():
     net = build("HD-FCN3", hd_basis=BASIS, freeze_processor=True)
     assert not any(p.requires_grad for p in net.blocks.parameters())
 
 
 @pytest.mark.parametrize("options, error", [
-    ({}, TypeError),  # hd_basis is required
     ({"hd_basis": 0}, ValueError),
-    ({"hd_basis": 2, "hd_frequency": 4}, TypeError),  # misspelled
+    ({"hd_basis": 2, "hd_bassi": 4}, TypeError),  # misspelled
 ])
 def test_rejects_options(options, error):
     with pytest.raises(error):
@@ -188,7 +182,7 @@ def test_rejects_filters_without_a_weight_per_degree(options):
 
 @pytest.mark.parametrize("name", NETWORKS)
 def test_registered_with_makani(name):
-    """`nettype: HD-...` with the `hd_*` keys in the config is all Makani needs."""
+    """`nettype: HD-...` in the config is all Makani needs."""
     from makani.models import model_registry
     try:
         from makani.utils.params import ParamsBase
@@ -199,7 +193,7 @@ def test_registered_with_makani(name):
     params = ParamsBase()
     indices = list(range(len(CHANNELS)))
     params.update_params({
-        "nettype": "HD-" + name, "hd_basis": BASIS, **OPTIONS[name],
+        "nettype": "HD-" + name, **OPTIONS[name],
         "channel_names": CHANNELS, "aux_channel_names": [], "in_channels": indices, "out_channels": indices,
         "N_in_channels": len(CHANNELS), "N_out_channels": len(CHANNELS), "n_history": 0, "n_future": 0,
         "history_normalization_mode": "none", "normalization": "none", "add_zenith": False,
@@ -212,4 +206,5 @@ def test_registered_with_makani(name):
     assert "HD-" + name in model_registry.list_models()
     model = model_registry.get_model(params)
     assert len(spherical_convs(model)) == SPECTRAL_LAYERS[name]
-    assert all(stored(conv).shape[-1] == BASIS for _, conv in spherical_convs(model))
+    for _, conv in spherical_convs(model):
+        assert stored(conv).shape[-1] == round(conv.weight.shape[-1] / 3)

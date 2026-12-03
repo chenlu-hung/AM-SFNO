@@ -15,6 +15,11 @@ Their gradient is therefore a sum over ``h`` in addition to the groups the dense
 shared over, which is what the ``is_shared_mp`` annotation below tells Makani. As for every other
 shared parameter, the initial values may differ between ranks until ``sync_params`` broadcasts
 them, which Makani's trainers do after building the model.
+
+Nothing has to be chosen: the number of basis matrices and the size of the coefficient network follow
+from the number of degrees. For linear waves, how fast the operator of one time step changes from one
+degree to the next does not depend on the grid. So the finest feature of the network is fixed in
+degrees, and a finer grid gets more frequencies. ``tests/test_hyper.py`` checks this on gravity waves.
 """
 
 from __future__ import annotations
@@ -34,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 # one weight matrix per degree, shared by its orders
 DEGREE_OPERATORS = ("dhconv", "complex-degree", "driscoll-healy")
+
+DEGREES_PER_BASIS_MATRIX = 3  # 80 basis matrices for SFNO (240 degrees), 120 for FCN3 (360)
+FINEST_PERIOD = 7.5  # degrees; gives 64 and 96 Fourier frequencies
+WIDTH, DEPTH = 256, 2  # hidden layers; a width below the number of basis matrices would waste some
 
 _CONVOLUTIONS = (SpectralConv,) + tuple(
     getattr(module, name)
@@ -80,10 +89,18 @@ def _shared_over_degrees(sharing):
     return [*sharing, "h"]
 
 
-def _amortize_conv(conv: nn.Module, basis: int, degree_scale: float | None, frequencies: int,
-                   width: int, depth: int) -> None:
+def coefficient_network(lmax: int, basis: int) -> DegreeNetwork:
+    """The network that mixes ``basis`` matrices for degrees ``0..lmax-1``, at initialisation."""
+    network = DegreeNetwork(basis, degree_scale=lmax, frequencies=round(2 * lmax / FINEST_PERIOD),
+                            width=WIDTH, depth=DEPTH)
+    network.standardise(lmax)
+    return network
+
+
+def _amortize_conv(conv: nn.Module, basis: int | None) -> None:
     dense = conv.weight
     lmax = _inverse_transform(conv).lmax
+    basis = max(1, round(lmax / DEGREES_PER_BASIS_MATRIX)) if basis is None else basis
     start, stop = local_degrees(conv)
     if dense.shape[-1] != stop - start:
         raise RuntimeError(f"expected a weight for degrees {start}..{stop - 1} on the last axis, "
@@ -96,8 +113,7 @@ def _amortize_conv(conv: nn.Module, basis: int, degree_scale: float | None, freq
         rms = tail.abs().square().mean().sqrt()
         matrices = torch.randn(*dense.shape[:-1], basis, dtype=dense.dtype, device=dense.device)
         matrices *= rms / basis**0.5
-    network = DegreeNetwork(basis, degree_scale or lmax, frequencies, width, depth)
-    network.to(dense.device).standardise(lmax)
+    network = coefficient_network(lmax, basis).to(dense.device)
 
     stored = nn.Parameter(matrices)
     sharing = _shared_over_degrees(dense.is_shared_mp)
@@ -112,8 +128,7 @@ def _amortize_conv(conv: nn.Module, basis: int, degree_scale: float | None, freq
                                          unsafe=True)
 
 
-def amortize(net: nn.Module, basis: int, degree_scale: float | None = None, frequencies: int = 8,
-             width: int = 64, depth: int = 2) -> nn.Module:
+def amortize(net: nn.Module, basis: int | None = None) -> nn.Module:
     """Replace every dense spectral weight of ``net`` by an amortized one, in place.
 
     Parameters
@@ -121,26 +136,21 @@ def amortize(net: nn.Module, basis: int, degree_scale: float | None = None, freq
     net : torch.nn.Module
         A built network, for example Makani's SFNO or FCN3. Everything except the spectral weights
         keeps its values.
-    basis : int
-        Number ``h`` of basis matrices per convolution. With ``h`` as large as the number of
-        degrees there is no compression left.
-    degree_scale : float, optional
-        The degree that maps to ``t = 1``. By default the number of degrees ``lmax`` of the
-        convolution.
-    frequencies, width, depth : int, optional
-        Fourier frequencies, hidden width and hidden layers of the coefficient network.
+    basis : int, optional
+        Number of basis matrices per convolution. By default one for every three degrees.
 
     Returns
     -------
     torch.nn.Module
         ``net``.
     """
-    if basis < 1:
+    if basis is not None and basis < 1:
         raise ValueError(f"basis must be at least 1, not {basis}")
     convs = spherical_convs(net)
     for _, conv in convs:
-        _amortize_conv(conv, basis, degree_scale, frequencies, width, depth)
-    lmax = _inverse_transform(convs[0][1]).lmax
+        _amortize_conv(conv, basis)
+    first = convs[0][1]
     logger.info("HD: generating the spectral weights of %d convolutions, %d degrees from %d basis "
-                "matrices each", len(convs), lmax, basis)
+                "matrices each", len(convs), _inverse_transform(first).lmax,
+                first.parametrizations.weight.original.shape[-1])
     return net

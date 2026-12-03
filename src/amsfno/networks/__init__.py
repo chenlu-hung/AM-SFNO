@@ -13,27 +13,21 @@ from amsfno.amortize import amortize
 class Amortized:
     """Mixin: build the Makani network as usual, then amortize its spectral weights.
 
-    Makani passes every key of the config to the network, so the ``hd_*`` options below are set in
-    the config next to ``nettype``.
+    Nothing has to be set besides ``nettype``. Makani passes every key of the config to the
+    network, so ``hd_basis`` can be set in the config for experiments.
 
     Parameters
     ----------
-    hd_basis : int
-        Number of basis matrices per spectral convolution. Required: the right value depends on
-        the number of degrees, so there is no default.
-    hd_degree_scale : float, optional
-        The degree that maps to ``t = 1``. By default the number of degrees the network keeps.
-    hd_frequencies, hd_width, hd_depth : int, optional
-        Fourier frequencies, hidden width and hidden layers of the coefficient network.
+    hd_basis : int, optional
+        Number of basis matrices per spectral convolution; see :func:`amsfno.amortize.amortize`.
     *args, **kwargs
         Passed to the Makani network.
     """
 
-    def __init__(self, *args, hd_basis: int, hd_degree_scale: float | None = None,
-                 hd_frequencies: int = 8, hd_width: int = 64, hd_depth: int = 2, **kwargs) -> None:
+    def __init__(self, *args, hd_basis: int | None = None, **kwargs) -> None:
         # Makani's networks swallow unknown keys, which would hide a misspelled option
         unknown = sorted(key for key in kwargs if key.startswith("hd_"))
         if unknown:
             raise TypeError(f"unknown HD options {unknown}")
         super().__init__(*args, **kwargs)
-        amortize(self, hd_basis, hd_degree_scale, hd_frequencies, hd_width, hd_depth)
+        amortize(self, hd_basis)

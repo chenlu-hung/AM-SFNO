@@ -71,3 +71,37 @@ def test_gradients_match_finite_differences():
 def test_compiles():
     module, basis = make()
     torch.testing.assert_close(torch.compile(module)(basis), module(basis), atol=1e-5, rtol=1e-4)
+
+
+@pytest.mark.parametrize("lmax", [240, 360])
+def test_default_sizes_resolve_gravity_waves(lmax):
+    """The built-in sizes can learn how the atmosphere's fastest waves depend on the degree.
+
+    In 6 h a linear gravity wave of speed c turns height and velocity potential into each other by
+    the angle ``c dt / a * sqrt(l (l + 1))``. At 300 m/s that is one turn every 6 degrees, at any
+    resolution. A network with too few frequencies for the number of degrees misses the fast waves.
+    """
+    amortize = pytest.importorskip("amsfno.amortize")  # needs Makani
+    torch.manual_seed(0)
+    degrees = torch.arange(lmax)
+    target = torch.zeros(1, 8, 8, lmax)
+    for mode, speed in enumerate((300.0, 120.0, 60.0, 25.0)):
+        angle = speed * 21600 / 6.371e6 * torch.sqrt(degrees * (degrees + 1.0))
+        h, v = 2 * mode, 2 * mode + 1
+        target[0, h, h], target[0, v, v] = torch.cos(angle), torch.cos(angle)
+        target[0, h, v], target[0, v, h] = torch.sin(angle), -torch.sin(angle)
+
+    basis = round(lmax / amortize.DEGREES_PER_BASIS_MATRIX)
+    module = AmortizedWeight(amortize.coefficient_network(lmax, basis), 0, lmax)
+    matrices = torch.nn.Parameter(torch.randn(1, 8, 8, basis) / (8 * basis) ** 0.5)
+    steps = 600
+    optimizer = torch.optim.Adam([matrices, *module.parameters()], lr=2e-3)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, steps)
+    for _ in range(steps):
+        optimizer.zero_grad()
+        error = (module(matrices) - target).square().mean() / target.square().mean()
+        error.backward()
+        optimizer.step()
+        schedule.step()
+    print(f"{lmax} degrees, {basis} basis matrices: relative error {error.item():.1e}")
+    assert error < 0.01
