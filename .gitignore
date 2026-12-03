@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+build/
+dist/
+
+# data, checkpoints and run output
+*.h5
+*.nc
+*.npy
+*.pt
+*.pth
+*.tar
+*.zarr/
+runs/
+wandb/
